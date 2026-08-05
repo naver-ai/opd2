@@ -133,6 +133,73 @@ Notes:
 - Multi-node generation payloads are broadcast over a gloo (CPU) process group
   (`src/open_r1/trainers/_dist_utils.py`) to avoid NCCL transport issues on some fabrics.
 
+## Evaluation
+
+Benchmarks are run with [evalchemy](https://github.com/mlfoundations/evalchemy)
+(vLLM backend, chat template applied, `\boxed{}` extraction). The paper averages use:
+
+| Domain | Benchmarks |
+|---|---|
+| math | AIME24, AIME25, AMC23, HMMT, MATH500, OlympiadBench, RGMath |
+| code | LiveCodeBenchv5, CodeForces, CodeContests, RGAlgorithmic |
+| others | GPQADiamond, SuperGPQA, SciBench |
+
+AIME/AMC/HMMT/GPQADiamond/LiveCodeBenchv5/CodeForces are evalchemy built-ins; the rest
+are the custom adapters in `evaluation/chat_benchmarks/`.
+
+Default flow (no-think Qwen3 checkpoint):
+
+```bash
+TASK=AIME24                              # benchmark to run (see table above)
+CKPT=$(pwd)/checkpoints/opd2_q17b        # output_dir of the training run
+
+# 1) build the eval image
+docker build -f docker/Dockerfile_eval2_vllm012 -t opd2:eval .
+
+# 2) inside the container: copy the custom adapters into evalchemy (idempotent)
+bash evaluation/setup_extended.sh
+
+# 3) patch the checkpoint's chat template to the trained rollout mode
+#    (first argument = the student's base HF repo, the chat-template source)
+python evaluation/patch_no_think_tokenizer.py Qwen/Qwen3-1.7B "$CKPT"
+
+# 4) run one benchmark (TP = #GPUs)
+REPO=$(pwd)
+export PYTHONINTMAXSTRDIGITS=0
+export PYTHONPATH="$REPO/evaluation/eval_compat:/workspace/evalchemy:$(ls -d /workspace/evalchemy/eval/chat_benchmarks/*/ | tr '\n' ':')"
+cd /workspace/evalchemy
+python "$REPO/evaluation/extended_eval_setting.py"   # paper n_repeat settings
+python -m eval.eval \
+    --model vllm \
+    --tasks "$TASK" \
+    --apply_chat_template \
+    --batch_size auto \
+    --model_name "$CKPT,dtype=bfloat16,tensor_parallel_size=8,enforce_eager=True,gpu_memory_utilization=0.8" \
+    --output_path "$REPO/results/$TASK"
+```
+
+**Thinking-mode checkpoints** (`--opd_only_think_mode` runs) — replace step 3 with:
+
+```bash
+python evaluation/patch_only_think_tokenizer.py Qwen/Qwen3-1.7B "$CKPT"
+```
+
+**Gemma4 checkpoints** — use the Gemma4 eval image and tokenizer patcher:
+
+```bash
+docker build -f docker/Dockerfile_eval2_gemma4 -t opd2:eval-gemma4 .   # step 1
+python evaluation/patch_gemma_tokenizer.py google/gemma-4-E4B-it "$CKPT"  # step 3
+```
+
+Notes:
+- `extended_eval_setting.py` applies the per-benchmark repeat counts used in the paper
+  (AIME24/25 ×16, MATH500 ×10, GPQADiamond ×10, most others ×3).
+- apps / taco (SkyThought stack) are not included in this release; the code-domain
+  average here is over the four evalchemy-based benchmarks.
+- Checkpoints trained by this repo already carry the patched chat template
+  (persisted at save time), so step 3 is only strictly needed when evaluating
+  baseline HF models — it is a harmless no-op on trained checkpoints.
+
 ## Citation
 
 ```bibtex

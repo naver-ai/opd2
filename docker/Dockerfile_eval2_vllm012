@@ -1,0 +1,152 @@
+# On-Policy Delta Distillation
+# Copyright (c) 2026-present NAVER Corp.
+# Apache-2.0
+
+# Evalchemy on the existing open-r1 venv (Python 3.12 / vLLM 0.12) — no conda env,
+# no separate Python install. Reuses /opt/venv from `ho6946/open-r1:vllm012`.
+FROM ho6946/open-r1:vllm012
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Etc/UTC \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PATH=/root/.local/bin:/opt/venv/bin:${PATH}
+
+WORKDIR /workspace
+
+# Clone evalchemy at the same commit as the conda image (upstream has no vllm
+# pin; we keep --no-deps below so the version mismatch never reaches the
+# resolver).
+RUN git clone https://github.com/mlfoundations/evalchemy.git /workspace/evalchemy \
+    && cd /workspace/evalchemy \
+    && git checkout ce5cea9
+
+# Install lm-eval (Etash fork) + the secondary deps we found are actually
+# needed when importing the evalchemy chat_benchmarks and `eval.eval` entry
+# point on Python 3.12. `--no-deps` on lm-eval is intentional: its setup pulls
+# in a transformer/vllm pin that fights with the base image's vLLM 0.12.
+#
+# datasets==4.8.5 is pinned EXPLICITLY because `evaluate` would otherwise drag
+# in datasets 3.x (last verified: evaluate 0.4.6 → datasets 3.6.0) which
+# silently breaks the training stack (open-r1 uses datasets 4.x APIs).
+RUN /opt/venv/bin/pip install --no-deps \
+        'lm-eval[vllm] @ git+https://github.com/EtashGuha/lm-evaluation-harness@etashg/tokenize_fix' \
+ && /opt/venv/bin/pip install \
+        "datasets==4.8.5" \
+        sacrebleu \
+        evaluate \
+        scikit-learn \
+        pytablewriter \
+        portalocker \
+        rouge-score \
+        word2number \
+        more-itertools \
+        jsonlines \
+        antlr4-python3-runtime==4.11 \
+        sqlitedict \
+        peft \
+        fire \
+        immutabledict \
+        numexpr \
+        tqdm-multiprocess \
+        zstandard \
+        reasoning-gym \
+        sqlalchemy
+
+# `bespokelabs-curator` hard-pins datasets<4.0.0, which clashes with the
+# training stack's datasets 4.x. evalchemy's eval.eval imports it only to
+# register a `curator` model that we never instantiate (we always run with
+# `--model vllm`); `curator.LLM(...)` is reached lazily inside __init__ only.
+# Replace with a no-op stub so the import succeeds without breaking datasets.
+RUN mkdir -p /opt/venv/lib/python3.12/site-packages/bespokelabs/curator \
+ && : > /opt/venv/lib/python3.12/site-packages/bespokelabs/__init__.py \
+ && : > /opt/venv/lib/python3.12/site-packages/bespokelabs/curator/__init__.py
+
+# Install evalchemy itself in editable mode WITHOUT its pinned deps (the
+# upstream pyproject.toml asks for an enormous tree that overlaps everything
+# we already have in the base venv).
+RUN GIT_LFS_SKIP_SMUDGE=1 /opt/venv/bin/pip install --no-deps -e /workspace/evalchemy
+
+# Re-pin datasets in case any transitive resolver decided to bump it. Belt &
+# suspenders: training-critical lib.
+RUN /opt/venv/bin/pip install --no-deps "datasets==4.8.5"
+
+# Several chat_benchmarks vendor their own helper packages alongside the
+# eval_instruct.py (matharena under HMMT, fschat under MTBench, etc). They
+# only import correctly when every chat_benchmarks/<task>/ is on sys.path,
+# so we bake that into the interactive shell's PYTHONPATH.
+RUN echo 'export PYTHONPATH=/workspace/evalchemy:$(ls -d /workspace/evalchemy/eval/chat_benchmarks/*/ 2>/dev/null | tr "\n" ":")${PYTHONPATH:+:$PYTHONPATH}' \
+        >> /root/.bashrc
+
+# --- vLLM 0.12 compatibility shim --------------------------------------------
+# vLLM 0.12 dropped the `prompt_token_ids` kwarg from `LLM.generate()`, but the
+# lm_eval Etash fork still uses it. Without this rewrite, every generation
+# crashes with `TypeError: ... unexpected keyword argument 'prompt_token_ids'`.
+# This is a HARD compat requirement — not an "extended-eval" feature — so it
+# lives in the image. (Extended-eval patches like n_repeat / HMMT none-safe /
+# minerva extractor are applied at runtime by the yaml.)
+RUN /opt/venv/bin/python - <<'PY'
+import re
+P = "/opt/venv/lib/python3.12/site-packages/lm_eval/models/vllm_causallms.py"
+src = open(P).read()
+marker = "# vllm_0_12_tokens_prompt"
+if marker in src:
+    print("TokensPrompt patch already applied"); raise SystemExit(0)
+header = (
+    f"\n{marker}\n"
+    "try:\n    from vllm import TokensPrompt as _TokensPrompt\n"
+    "except Exception:\n    _TokensPrompt = None\n"
+)
+src2 = re.sub(r"(^import [^\n]+\n)+",
+              lambda m: m.group(0) + header + "\n",
+              src, count=1, flags=re.MULTILINE)
+src3, n = re.subn(
+    r"prompt_token_ids\s*=\s*requests\b",
+    "prompts=[_TokensPrompt(prompt_token_ids=_r) for _r in requests]",
+    src2,
+)
+assert n >= 1, "TokensPrompt: no `prompt_token_ids=requests` call site found"
+open(P, "w").write(src3)
+print(f"TokensPrompt compat patch applied ({n} call sites rewritten)")
+PY
+
+# Sanity check — fail the build if vLLM 0.12 ↔ lm_eval ↔ evalchemy don't
+# import cleanly together, training-critical datasets gets bumped off 4.x, or
+# the TokensPrompt compat shim didn't land.
+RUN /opt/venv/bin/python - <<'PY'
+import sys, subprocess
+sys.path.insert(0, '/workspace/evalchemy')
+import vllm, transformers, lm_eval, datasets
+from lm_eval.models.vllm_causallms import VLLM
+from eval.task import BaseBenchmark
+
+# Training-critical: datasets must stay on 4.x (open-r1 uses 4.x-only APIs).
+assert datasets.__version__.startswith("4."), f"datasets downgraded to {datasets.__version__}"
+
+# vLLM 0.12 compat: TokensPrompt rewrite must have landed.
+src = open("/opt/venv/lib/python3.12/site-packages/lm_eval/models/vllm_causallms.py").read()
+assert "_TokensPrompt(prompt_token_ids=" in src, "TokensPrompt compat patch missing"
+
+# Per-task import sanity check in ISOLATED subprocesses. Each chat_benchmark
+# subdir is on sys.path during its own check only — otherwise two tasks that
+# both ship a top-level `evaluation/` package (RepoBench vs IFEval, etc.)
+# shadow each other and the import explodes.
+for task in ("AIME24", "HMMT", "HumanEvalPlus", "IFEval"):
+    r = subprocess.run(
+        ["/opt/venv/bin/python", "-c",
+         "import sys; sys.path[:0] = ['/workspace/evalchemy', "
+         f"'/workspace/evalchemy/eval/chat_benchmarks/{task}']; "
+         f"from eval.chat_benchmarks.{task} import eval_instruct; print('{task} OK')"],
+        capture_output=True, text=True,
+    )
+    assert r.returncode == 0, f"{task} import failed:\nSTDOUT: {r.stdout}\nSTDERR: {r.stderr}"
+    print(r.stdout.strip())
+
+print("eval2 env OK -- vllm", vllm.__version__,
+      "transformers", transformers.__version__,
+      "lm_eval", getattr(lm_eval, "__version__", "?"),
+      "datasets", datasets.__version__)
+PY
+
+WORKDIR /workspace
+CMD ["/bin/bash"]
