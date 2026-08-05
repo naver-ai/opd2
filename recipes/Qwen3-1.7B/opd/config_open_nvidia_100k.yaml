@@ -1,0 +1,53 @@
+# On-Policy Delta Distillation
+# Copyright (c) 2026-present NAVER Corp.
+# Apache-2.0
+# (recipe format adapted from huggingface/open-r1: https://github.com/huggingface/open-r1)
+
+# Model arguments
+model_name_or_path: Qwen/Qwen3-1.7B
+model_revision: main
+torch_dtype: bfloat16
+attn_implementation: flash_attention_2
+
+# Data training arguments
+dataset_name: bhheo/nvidia_open_reasoning_balanced_100k
+dataset_conversations_column: conversations
+system_prompt: "You are a helpful assistant. Solve the problem carefully and provide a clear final answer."
+# system_prompt: "You are a helpful AI Assistant that provides well-reasoned and detailed responses. You first think about the reasoning process as an internal monologue and then provide the user with the answer. Respond in the following format: <think>\n...\n</think>\n<answer>\n...\n</answer>"
+
+# Training config
+bf16: true
+do_eval: false
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+learning_rate: 5.0e-06
+loss_type: grpo
+lr_scheduler_type: cosine_with_min_lr
+lr_scheduler_kwargs:
+  min_lr_rate: 0.1
+warmup_ratio: 0.1
+max_steps: 100
+overwrite_output_dir: true
+logging_steps: 1
+logging_first_step: true
+save_strategy: steps
+save_steps: 100
+save_total_limit: 1
+seed: 42
+report_to: none
+# deepspeed: recipes/accelerate_configs/zero2_ds.json
+
+# OPD specific parameters
+opd_teacher: Qwen/Qwen3-4B-Instruct-2507
+opd_teacher_zero3: true
+opd_no_think_mode: true      # non-thinking (Instruct) teacher; for a thinking teacher use
+opd_no_think_teacher: true   # opd_only_think_mode instead (and drop these two)
+num_generations: 1
+opd_gen_loss_weight: 0.1
+max_prompt_length: 1024
+max_completion_length: 8192
+temperature: 0.7
+beta: 0.0
+scale_rewards: true
+opd_debug: false

@@ -1,0 +1,113 @@
+# On-Policy Delta Distillation
+# Copyright (c) 2026-present NAVER Corp.
+# Apache-2.0
+
+FROM nvcr.io/nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Etc/UTC \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    UV_LINK_MODE=copy \
+    HF_HOME=/root/.cache/huggingface \
+    PATH=/root/.local/bin:/opt/venv/bin:${PATH}
+
+WORKDIR /workspace
+
+# Ubuntu 24.04 ships Python 3.12 by default
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    vim \
+    less \
+    curl \
+    wget \
+    git \
+    git-lfs \
+    ca-certificates \
+    htop \
+    build-essential \
+    tmux \
+    unzip \
+    pkg-config \
+    ninja-build \
+    python3.12 \
+    python3.12-venv \
+    python3.12-dev \
+ && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
+ && ln -sf /usr/bin/python3.12 /usr/bin/python \
+ && rm -rf /var/lib/apt/lists/*
+
+# install uv
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# NOTE: dependencies-only image — the opd2 repo itself is not baked in.
+# At runtime, clone/mount the repo and `pip install --no-deps -e .`.
+WORKDIR /workspace
+
+# create uv-managed venv (Python 3.12)
+RUN uv venv /opt/venv --python 3.12
+
+# install dependencies — vLLM 0.12.0 (trl 1.4 supported range 0.12.0–0.18.0)
+# All non-vLLM deps pinned to versions matching the proven cu128 image (vllm 0.11.2).
+# If vLLM 0.12 demands different transitive versions (torch/xformers), build will surface
+# the conflict explicitly — adjust here rather than letting the resolver drift silently.
+RUN uv pip install --python /opt/venv/bin/python --upgrade pip setuptools wheel && \
+    uv pip install --python /opt/venv/bin/python \
+        vllm==0.12.0 \
+        --torch-backend=cu128 && \
+    uv pip install --python /opt/venv/bin/python \
+        "accelerate==1.13.0" \
+        "bitsandbytes==0.49.2" \
+        "datasets==4.8.5" \
+        "deepspeed==0.19.0" \
+        "einops==0.8.2" \
+        "hf_transfer==0.1.9" \
+        "huggingface-hub[cli,hf_xet]==0.36.2" \
+        "langdetect==1.0.9" \
+        "latex2sympy2_extended==1.0.6" \
+        "liger-kernel==0.8.0" \
+        "math-verify==0.5.2" \
+        "packaging==26.2" \
+        "safetensors==0.7.0" \
+        "sentencepiece==0.2.1" \
+        "transformers==4.57.6" \
+        "trl==1.4.0" \
+        "wandb==0.27.0" \
+        "async-lru==2.3.0" && \
+    uv pip install --python /opt/venv/bin/python --upgrade --reinstall --no-deps \
+        https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.9cxx11abiTRUE-cp312-cp312-linux_x86_64.whl && \
+    uv cache clean && \
+    rm -rf /root/.cache/pip /root/.cache/uv /tmp/*
+
+# sanity check — exact pin verification
+# Note: vLLM 0.12+ dropped xformers in favor of FlashAttention3/FlashInfer, so we no
+# longer import/assert it. If a future vLLM bump re-adds it, surface it explicitly.
+RUN /opt/venv/bin/python - <<'PY'
+import torch
+import vllm
+import transformers
+import trl
+import accelerate
+import deepspeed
+import flash_attn
+
+print("torch:", torch.__version__, "cuda:", torch.version.cuda)
+print("vllm:", vllm.__version__)
+print("transformers:", transformers.__version__)
+print("trl:", trl.__version__)
+print("accelerate:", accelerate.__version__)
+print("deepspeed:", deepspeed.__version__)
+print("flash_attn:", flash_attn.__version__)
+
+assert torch.__version__.startswith("2.9."), torch.__version__
+assert torch.version.cuda.startswith("12.8"), torch.version.cuda
+assert vllm.__version__ == "0.12.0", vllm.__version__
+assert transformers.__version__ == "4.57.6", transformers.__version__
+assert trl.__version__ == "1.4.0", trl.__version__
+assert accelerate.__version__ == "1.13.0", accelerate.__version__
+assert deepspeed.__version__ == "0.19.0", deepspeed.__version__
+assert flash_attn.__version__ == "2.8.3", flash_attn.__version__
+PY
+
+RUN git-lfs --version
+
+CMD ["/bin/bash"]
