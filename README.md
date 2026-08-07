@@ -13,10 +13,12 @@ Based on this idea, we propose **On-Policy Delta Distillation (OPD²)**. Across 
 ## Paper
 
 - **arXiv:** [https://arxiv.org/abs/2607.15161](https://arxiv.org/abs/2607.15161)
+- **Related:** Multilingual extension ([arXiv:2608.05802](https://arxiv.org/abs/2608.05802))
 
 ## Updates
+- Aug 7, 2026: Multilingual extension released ([arXiv:2608.05802](https://arxiv.org/abs/2608.05802))
 - Aug 5, 2026: Code released
-- Jul 16, 2026: Arxiv paper was released
+- Jul 16, 2026: arXiv paper released
 
 ## Trainers
 
