@@ -196,6 +196,12 @@ python evaluation/patch_gemma_tokenizer.py google/gemma-4-E4B-it "$CKPT"  # step
 Notes:
 - `extended_eval_setting.py` applies the per-benchmark repeat counts used in the paper
   (AIME24/25 ×16, MATH500 ×10, GPQADiamond ×10, most others ×3).
+- It also patches two answer-extraction issues in upstream evalchemy's LiveCodeBench /
+  CodeForces scorers: stdin solutions whose main guard is written as `'__main__'` (single
+  quotes) or without spaces were never executed and scored as wrong, and a trailing empty
+  code block was graded instead of the solution. The local CodeContests / Reasoning Gym
+  adapters likewise skip empty trailing code blocks and strip `\text{...}` / `$...$` /
+  trailing-period wrappers from `\boxed{}` answers before scoring.
 - apps / taco (SkyThought stack) are not included in this release; the code-domain
   average here is over the four evalchemy-based benchmarks.
 - Checkpoints trained by this repo already carry the patched chat template

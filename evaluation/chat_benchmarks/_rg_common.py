@@ -54,17 +54,53 @@ def _extract_answer(text: Optional[str]) -> str:
     """
     if not text:
         return ""
+    boxed = _last_boxed_balanced(text)
+    if boxed is not None:
+        return _normalize_answer(boxed)
     matches = _BOXED_RE.findall(text)
     if matches:
-        return matches[-1].strip()
+        return _normalize_answer(matches[-1])
     matches = _FINAL_RE.findall(text)
     if matches:
-        return matches[-1].strip().rstrip(".")
+        return _normalize_answer(matches[-1].strip().rstrip("."))
     for line in reversed(text.strip().splitlines()):
         line = line.strip()
         if line:
-            return line
+            return _normalize_answer(line)
     return text.strip()
+
+
+def _last_boxed_balanced(text: str) -> Optional[str]:
+    """Content of the last `\\boxed{...}` with balanced braces (any depth)."""
+    i = text.rfind("\\boxed{")
+    if i < 0:
+        return None
+    j = k = i + len("\\boxed{")
+    depth = 1
+    while k < len(text) and depth:
+        depth += {"{": 1, "}": -1}.get(text[k], 0)
+        k += 1
+    return text[j:k - 1] if depth == 0 else None
+
+
+_WRAP_RE = re.compile(r"^\\(?:text|texttt|textbf|mathrm|mathtt|mbox)\s*\{(.*)\}$", re.DOTALL)
+
+
+def _normalize_answer(s: str) -> str:
+    """Strip LaTeX/markdown wrappers that RG's exact/substring scorers penalize:
+    `\\text{clc}` scores 0.02 on palindrome_generation, `CLOSED.` 0.97 on caesar."""
+    s = s.strip()
+    for _ in range(3):
+        m = _WRAP_RE.match(s)
+        if m:
+            s = m.group(1).strip()
+        if len(s) >= 2 and s[0] == s[-1] == "$":
+            s = s[1:-1].strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in "`'\"" and s[0] not in s[1:-1]:
+            s = s[1:-1].strip()
+    if not s.startswith("["):
+        s = s.rstrip(".").strip()
+    return s
 
 
 class RGBenchmarkBase(BaseBenchmark):

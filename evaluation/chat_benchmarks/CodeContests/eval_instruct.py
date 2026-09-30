@@ -53,8 +53,11 @@ _FENCE_RE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
 
 
 def _extract_python(text: str) -> str:
-    blocks = _FENCE_RE.findall(text)
-    return blocks[-1].strip() if blocks else ""
+    # last NON-empty block: models sometimes close with an empty ```python``` block
+    for block in reversed(_FENCE_RE.findall(text)):
+        if block.strip():
+            return block.strip()
+    return ""
 
 
 def _run_one_test(code: str, stdin: str, timeout_s: int = 5) -> Optional[str]:
@@ -78,6 +81,9 @@ def _run_one_test(code: str, stdin: str, timeout_s: int = 5) -> Optional[str]:
             text=True,
             timeout=timeout_s,
             preexec_fn=_limits,
+            # OpenBLAS reserves per-core buffers at import; without this
+            # `import numpy` dies under the 256MB RLIMIT_AS.
+            env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
         )
         return p.stdout if p.returncode == 0 else None
     except Exception:

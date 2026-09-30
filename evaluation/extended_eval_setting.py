@@ -488,6 +488,61 @@ def patch_max_tokens(name: str, max_tokens: int) -> bool:
     return True
 
 
+# Upstream evalchemy code benchmarks (LCB / CodeForces / CodeElo) run stdin
+# solutions via `exec(code, {})` and only inject `__name__ = "__main__"` when
+# the literal `__name__ == "__main__"` appears. `'__main__'` (single quotes),
+# `__name__=="__main__"` etc. then resolve `__name__` to 'builtins', the main
+# block never runs, and a correct solution is scored as wrong. They also take
+# the LAST fenced block even when it is an empty trailing ``` ``` block.
+_CODE_UTILS = [
+    "LiveCodeBench/livecodebench_utils.py",
+    "LiveCodeBenchv5/livecodebench_utils.py",
+    "LiveCodeBenchv5_official/livecodebench_utils.py",
+    "CodeForces/codeforces_utils.py",
+    "CodeElo/codeelo_utils.py",
+]
+_CODE_EVALS = [
+    "LiveCodeBench/eval_instruct.py",
+    "LiveCodeBenchv5/eval_instruct.py",
+    "LiveCodeBenchv5_official/eval_instruct.py",
+    "CodeForces/eval_instruct.py",
+    "CodeElo/eval_instruct.py",
+]
+_MAIN_OLD = """exec(f'__name__ = "__main__"\\n{completion}' if '__name__ == "__main__"' in completion else completion, {})"""
+_MAIN_NEW = """exec(f'__name__ = "__main__"\\n{completion}', {})  # extended_eval_setting: main_guard_fix"""
+_LAST_OLD = "last_code = code_filter_result[-1]"
+_LAST_NEW = ("last_code = next((c for c in reversed(code_filter_result) if c.strip()), code_filter_result[-1])"
+             "  # extended_eval_setting: last_nonempty_block")
+
+
+def _replace_in(rel: str, old: str, new: str, label: str) -> bool:
+    filepath = os.path.join(BENCHMARKS_DIR, rel)
+    if not os.path.exists(filepath):
+        print(f"[WARN] {filepath} not found, skipping {label}")
+        return False
+    with open(filepath, "r") as f:
+        content = f.read()
+    if new in content:
+        print(f"[OK] {rel}: {label} already applied")
+        return True
+    if old not in content:
+        print(f"[WARN] {rel}: anchor for {label} not found")
+        return False
+    with open(filepath, "w") as f:
+        f.write(content.replace(old, new))
+    print(f"[OK] {rel}: {label} applied")
+    return True
+
+
+def patch_code_bench_format() -> bool:
+    ok = True
+    for rel in _CODE_UTILS:
+        ok &= _replace_in(rel, _MAIN_OLD, _MAIN_NEW, "main-guard fix")
+    for rel in _CODE_EVALS:
+        ok &= _replace_in(rel, _LAST_OLD, _LAST_NEW, "last non-empty code block")
+    return ok
+
+
 if __name__ == "__main__":
     print("=== Extended eval setting: patching n_repeat (evalchemy) ===")
     # Patch the shared RG base first so subclass patches don't get clobbered later.
@@ -506,4 +561,5 @@ if __name__ == "__main__":
     patch_minerva_extractor()
     patch_lm_eval_vllm_token_prompt()
     patch_bbh()
+    patch_code_bench_format()
     print("=== Done ===")
