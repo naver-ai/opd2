@@ -220,11 +220,11 @@ class ExOPDTrainer(OPDTrainer):
 
                 lam = args.exopd_lambda
                 per_token_signal = lam * (eval_gt - tb_gt) - (base_gt - tb_gt)
-                # λ-normalize when λ is large: keeps the signal scale bounded.
-                # As λ→∞, signal/λ → (eval_gt - tb_gt) (pure teacher direction).
-                if lam > 1.5:
-                    per_token_signal = per_token_signal / lam
-                # Constant bias (same absolute offset as OPD; applied after λ-normalize).
+                # NOTE: the former λ-normalization (`if lam > 1.5: per_token_signal /= lam`)
+                # has been removed. It was a custom addition that is not part of the ExOPD
+                # formulation in the paper, so the signal is now used as-is for every λ
+                # (λ <= 1.5 was never normalized and is unchanged).
+                # Constant bias (same absolute offset as OPD).
                 per_token_signal = per_token_signal - args.opd_rewards_bias
 
                 per_token_signal = torch.nan_to_num(
